@@ -137,31 +137,24 @@ class ControllerExtensionPaymentDvGateway extends Controller
         $this->load->model('setting/setting');
         $this->model_setting_setting->editSetting('payment_dv_gateway', ['payment_dv_gateway_order_status_id' => $this->config->get('config_order_status_id')]);
 
-        $this->db->query("CREATE TABLE IF NOT EXISTS `" . DB_PREFIX . "dv_gateway_invoice` (
+        $this->db->query("CREATE TABLE IF NOT EXISTS `" . DB_PREFIX . "dv_gateway_order` (
             `order_id` int(11) NOT NULL,
-            `expected_amount` decimal(20,8) NOT NULL,
-            `currency` varchar(3) NOT NULL,
+            `expected_usd` decimal(15,8) NOT NULL,
             PRIMARY KEY (`order_id`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
 
         $this->db->query("CREATE TABLE IF NOT EXISTS `" . DB_PREFIX . "dv_gateway_tx` (
-            `id` int(11) NOT NULL AUTO_INCREMENT,
             `order_id` int(11) NOT NULL,
             `tx_hash` varchar(128) NOT NULL,
             `bc_uniq_key` varchar(64) NOT NULL,
-            `amount_usd` decimal(20,8) NOT NULL,
-            `created_at` datetime NOT NULL,
-            PRIMARY KEY (`id`),
-            UNIQUE KEY `tx_hash_bc_uniq_key` (`tx_hash`, `bc_uniq_key`),
+            `amount_usd` decimal(15,8) NOT NULL,
+            PRIMARY KEY (`tx_hash`, `bc_uniq_key`),
             KEY `order_id` (`order_id`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
     }
 
-    /**
-     * Runs when the plugin is uninstalled.
-     */
     public function uninstall() {
         $this->db->query("DROP TABLE IF EXISTS `" . DB_PREFIX . "dv_gateway_tx`");
-        $this->db->query("DROP TABLE IF EXISTS `" . DB_PREFIX . "dv_gateway_invoice`");
+        $this->db->query("DROP TABLE IF EXISTS `" . DB_PREFIX . "dv_gateway_order`");
     }
 }
