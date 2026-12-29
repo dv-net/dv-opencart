@@ -41,14 +41,19 @@ class ControllerExtensionPaymentDvGateway extends Controller
                         $apiKey
                     );
 
+                    $amount = $this->currency->format($order_info['total'], $order_info['currency_code'], $order_info['currency_value'], false);
+
                     $result = $client->getExternalWallet(
                         storeExternalId: (string)$order_info['order_id'],
                         email: $order_info['email'],
-                        amount: $this->currency->format($order_info['total'], $order_info['currency_code'], $order_info['currency_value'], false),
+                        amount: $amount,
                         currency: $order_info['currency_code']
                     );
 
                     if (isset($result->payUrl)) {
+                        $this->load->model('extension/payment/dv_gateway');
+                        $this->model_extension_payment_dv_gateway->saveInvoice($order_info['order_id'], $amount, $order_info['currency_code']);
+
                         $this->model_checkout_order->addOrderHistory($this->session->data['order_id'], $this->config->get('config_order_status_id'), 'Redirected to DV.net for payment.');
                         $json['redirect'] = $result->payUrl;
                     } else {
@@ -83,38 +88,102 @@ class ControllerExtensionPaymentDvGateway extends Controller
             $isValid = $hashChecker->checkSign(
                 clientSignature: $signature,
                 clientKey: $apiSecret,
-                requestBody: json_decode($payload)
+                requestBody: $payload
             );
-
-            if (!$isValid) {
-                $this->response->addHeader('HTTP/1.1 403 Forbidden');
-                $this->response->setOutput('Invalid signature.');
-                return;
-            }
-
-            $webhookMapper = new \DvNet\DvNetClient\WebhookMapper();
-            $webhookData = $webhookMapper->mapWebhook(json_decode($payload, true));
-
-            if ($webhookData instanceof \DvNet\DvNetClient\Dto\WebhookMapper\ConfirmedWebhookResponse) {
-                $order_id = $webhookData->wallet->storeExternalId;
-
-                $this->load->model('checkout/order');
-                $order_info = $this->model_checkout_order->getOrder($order_id);
-
-                if ($order_info) {
-                    $order_status_id = $this->config->get('payment_dv_gateway_order_status_id');
-                    $this->model_checkout_order->addOrderHistory($order_id, $order_status_id, 'Payment confirmed by DV.net webhook.', true);
-                }
-            }
-
-            $this->response->addHeader('HTTP/1.1 200 OK');
-            $this->response->setOutput('Webhook processed.');
-
         } catch (\Exception $e) {
-            // Log error
+            $this->log->write('DV.net Webhook Error: ' . $e->getMessage());
+            $this->response->addHeader('HTTP/1.1 500 Internal Server Error');
+            $this->response->setOutput('Webhook processing error: ' . $e->getMessage());
+            return;
+        }
+
+        if (!$isValid) {
+            $this->response->addHeader('HTTP/1.1 403 Forbidden');
+            $this->response->setOutput('Invalid signature.');
+            return;
+        }
+
+        try {
+            $this->processConfirmedPayment($payload);
+            $this->sendCallbackSuccess();
+        } catch (\Exception $e) {
             $this->log->write('DV.net Webhook Error: ' . $e->getMessage());
             $this->response->addHeader('HTTP/1.1 500 Internal Server Error');
             $this->response->setOutput('Webhook processing error: ' . $e->getMessage());
         }
+    }
+
+    private function processConfirmedPayment($payload) {
+        $data = json_decode($payload, true);
+
+        if (!is_array($data)) {
+            return;
+        }
+
+        $webhookMapper = new \DvNet\DvNetClient\WebhookMapper();
+
+        try {
+            $webhookData = $webhookMapper->mapWebhook($data);
+        } catch (\DvNet\DvNetClient\Exceptions\DvNetInvalidWebhookException $e) {
+            return;
+        }
+
+        if (
+            !($webhookData instanceof \DvNet\DvNetClient\Dto\WebhookMapper\ConfirmedWebhookResponse)
+            || $webhookData->type !== 'PaymentReceived'
+            || $webhookData->status !== 'completed'
+        ) {
+            return;
+        }
+
+        $order_id = $webhookData->wallet->storeExternalId;
+
+        $this->load->model('checkout/order');
+        $order_info = $this->model_checkout_order->getOrder($order_id);
+
+        if (!$order_info || $order_info['payment_code'] !== 'dv_gateway') {
+            return;
+        }
+
+        $this->load->model('extension/payment/dv_gateway');
+        $this->model_extension_payment_dv_gateway->ensureTables();
+
+        $expected = $this->model_extension_payment_dv_gateway->getExpectedAmount($order_id);
+
+        if ($expected === null) {
+            $expected = (string)$this->currency->format($order_info['total'], $order_info['currency_code'], $order_info['currency_value'], false);
+        } else {
+            $expected = (string)$expected;
+        }
+
+        $inserted = $this->model_extension_payment_dv_gateway->insertTx(
+            $order_id,
+            $webhookData->transactions->txHash,
+            $webhookData->transactions->bcUniqKey,
+            $webhookData->transactions->amountUsd
+        );
+
+        $paid = (string)$this->model_extension_payment_dv_gateway->sumPaidUsd($order_id);
+        $paid_status_id = $this->config->get('payment_dv_gateway_order_status_id');
+
+        if (bccomp($paid, $expected, 2) >= 0) {
+            if ((int)$order_info['order_status_id'] !== (int)$paid_status_id) {
+                $comment = 'Payment received: ' . $paid . ' USD of ' . $expected . ' USD expected';
+                $this->model_checkout_order->addOrderHistory($order_id, $paid_status_id, $comment, true);
+            }
+
+            return;
+        }
+
+        if ($inserted) {
+            $comment = 'Partial payment received: ' . $paid . ' USD of ' . $expected . ' USD expected';
+            $this->model_checkout_order->addOrderHistory($order_id, $order_info['order_status_id'], $comment);
+        }
+    }
+
+    private function sendCallbackSuccess() {
+        $this->response->addHeader('HTTP/1.1 200 OK');
+        $this->response->addHeader('Content-Type: application/json');
+        $this->response->setOutput(json_encode(array('success' => true)));
     }
 }
