@@ -136,5 +136,25 @@ class ControllerExtensionPaymentDvGateway extends Controller
     public function install() {
         $this->load->model('setting/setting');
         $this->model_setting_setting->editSetting('payment_dv_gateway', ['payment_dv_gateway_order_status_id' => $this->config->get('config_order_status_id')]);
+
+        $this->db->query("CREATE TABLE IF NOT EXISTS `" . DB_PREFIX . "dv_gateway_order` (
+            `order_id` int(11) NOT NULL,
+            `expected_usd` decimal(15,8) NOT NULL,
+            PRIMARY KEY (`order_id`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
+        $this->db->query("CREATE TABLE IF NOT EXISTS `" . DB_PREFIX . "dv_gateway_tx` (
+            `order_id` int(11) NOT NULL,
+            `tx_hash` varchar(128) NOT NULL,
+            `bc_uniq_key` varchar(64) NOT NULL,
+            `amount_usd` decimal(15,8) NOT NULL,
+            PRIMARY KEY (`tx_hash`, `bc_uniq_key`),
+            KEY `order_id` (`order_id`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+    }
+
+    public function uninstall() {
+        $this->db->query("DROP TABLE IF EXISTS `" . DB_PREFIX . "dv_gateway_tx`");
+        $this->db->query("DROP TABLE IF EXISTS `" . DB_PREFIX . "dv_gateway_order`");
     }
 }
